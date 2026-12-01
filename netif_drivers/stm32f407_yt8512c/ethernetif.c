@@ -6,13 +6,15 @@
 #include "lwip/mem.h"
 #include "lwip/pbuf.h"
 #include "lwip/etharp.h"
+#include "lwip/tcpip.h"
 #include <string.h>
 
-#define IFNAME0                 'e'
-#define IFNAME1                 'n'
+#define IFNAME0                     'e'
+#define IFNAME1                     'n'
 
-#define SYS_RX_THREAD_PRIORITY  (MW_PRIO_HIGH)
-#define SYS_RX_THREAD_STACKSIZE (1024u)
+#define SYS_RX_THREAD_PRIORITY      (MW_PRIO_HIGH)
+#define SYS_RX_THREAD_STACKSIZE     (1024u)
+#define SYS_PHY_LINK_POLL_PERIOD_MS (500u)
 
 static mw_sem_t    sys_rx_sem;
 static mw_thread_t sys_rx_thread;
@@ -43,7 +45,12 @@ static err_t low_level_init(struct netif *netif)
     netif->mtu        = 1500;
     netif->flags      = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP;
 
-    /* Create RX semaphore and thread before enabling ETH interrupts */
+    /* Initialize ETH MAC/DMA before starting RX thread; enable IRQ last in ETH_mac_start */
+    stat = HX_ETH_Init();
+    if (stat != HAL_OK) {
+        return ERR_IF;
+    }
+
     ret = mw_osal_sem_create(&sys_rx_sem, "rx_sem", 0u);
     if (ret != MW_OK) {
         return ERR_MEM;
@@ -55,12 +62,8 @@ static err_t low_level_init(struct netif *netif)
         return ERR_MEM;
     }
 
-    stat = HX_ETH_Init();
-    if (stat != HAL_OK) {
-        return ERR_IF;
-    }
-
-    if (ETH_phy_linkstate_get(&is100M, &duplex) == HAL_OK) {
+    bool link_up = false;
+    if (ETH_phy_linkstate_get(&link_up, &is100M, &duplex) == HAL_OK && link_up) {
         netif->flags |= NETIF_FLAG_LINK_UP;
     }
     ETH_mac_start(is100M, duplex);
@@ -145,13 +148,45 @@ err_t ethernetif_init(struct netif *netif)
     return low_level_init(netif);
 }
 
-/* ==================== OSAL RX Thread & ETH ISR ==================== */
+/* ==================== Thread-Safe Link Callbacks (tcpip_thread) ==================== */
+static void eth_link_up_cb(void *arg)
+{
+    netif_set_link_up((struct netif *)arg);
+}
+
+static void eth_link_down_cb(void *arg)
+{
+    netif_set_link_down((struct netif *)arg);
+}
+
+/* ==================== OSAL RX Thread (with 500ms PHY Hot-Plug Poll) ==================== */
 static void lwip_netpacket_receive_thread(void *parameter)
 {
     struct netif *pnetif = (struct netif *)parameter;
+    bool link_up = false;
+    bool last_link = netif_is_link_up(pnetif);
+    bool is100M = true, full_duplex = true;
+    uint32_t last_check = mw_osal_tick_ms();
+
     for (;;) {
-        if (mw_osal_sem_take(sys_rx_sem, MW_WAIT_FOREVER) == MW_OK) {
+        if (mw_osal_sem_take(sys_rx_sem, SYS_PHY_LINK_POLL_PERIOD_MS) == MW_OK) {
             ethernetif_input(pnetif);
+        }
+        if (MW_TIME_ELAPSED(mw_osal_tick_ms(), last_check) < SYS_PHY_LINK_POLL_PERIOD_MS) {
+            continue;
+        }
+        last_check = mw_osal_tick_ms();
+
+        if (ETH_phy_linkstate_get(&link_up, &is100M, &full_duplex) != HAL_OK) {
+            continue;
+        }
+        if (link_up && !last_link) {
+            ETH_mac_set_mode(is100M, full_duplex);
+            tcpip_callback(eth_link_up_cb, pnetif);
+            last_link = true;
+        } else if (!link_up && last_link) {
+            tcpip_callback(eth_link_down_cb, pnetif);
+            last_link = false;
         }
     }
 }

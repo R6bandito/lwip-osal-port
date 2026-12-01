@@ -61,9 +61,10 @@ typedef struct {
 HAL_StatusTypeDef HX_ETH_Init(void);
 HAL_StatusTypeDef ETH_phy_read(uint8_t regAddr, uint16_t *out, uint32_t timeouts_ms);
 HAL_StatusTypeDef ETH_phy_write(uint8_t regAddr, uint16_t in);
-HAL_StatusTypeDef ETH_phy_linkstate_get(bool *is100Mb, bool *full_duplex);
+HAL_StatusTypeDef ETH_phy_linkstate_get(bool *link_up, bool *is100Mb, bool *full_duplex);
 
 void              ETH_mac_start(bool is100M, bool full_duplex);
+void              ETH_mac_set_mode(bool is100M, bool full_duplex);
 HAL_StatusTypeDef ETH_TxFrame(const eth_buf_seg_t *seg, uint8_t seg_cnt);
 HAL_StatusTypeDef ETH_RxPeekLen(uint16_t *peekLen);
 HAL_StatusTypeDef ETH_RxFrame(const eth_buf_seg_t *seg, uint8_t seg_cnt);

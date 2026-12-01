@@ -192,9 +192,22 @@ void ETH_mac_start(bool is100M, bool full_duplex)
     HAL_NVIC_EnableIRQ(ETH_IRQn);
 }
 
-HAL_StatusTypeDef ETH_phy_linkstate_get(bool *is100Mb, bool *full_duplex)
+void ETH_mac_set_mode(bool is100M, bool full_duplex)
 {
-    if (!is100Mb || !full_duplex) {
+    uint32_t maccr = heth.Instance->MACCR;
+    maccr &= ~(ETH_MACCR_FES_Msk | ETH_MACCR_DM_Msk);
+    if (is100M) {
+        maccr |= ETH_MACCR_FES_Msk;
+    }
+    if (full_duplex) {
+        maccr |= ETH_MACCR_DM_Msk;
+    }
+    heth.Instance->MACCR = maccr;
+}
+
+HAL_StatusTypeDef ETH_phy_linkstate_get(bool *link_up, bool *is100Mb, bool *full_duplex)
+{
+    if (!link_up) {
         return HAL_ERROR;
     }
     uint16_t bsr = 0U, ssr = 0U;
@@ -203,17 +216,29 @@ HAL_StatusTypeDef ETH_phy_linkstate_get(bool *is100Mb, bool *full_duplex)
     /* IEEE 802.3 BSR bit 2 is Latch-Low; read twice for live link status */
     ETH_phy_read(0x01u, &bsr, 20U);
     stat = ETH_phy_read(0x01u, &bsr, 20U);
-    if (stat != HAL_OK || (bsr & 0x0004u) == 0U) {
-        return HAL_ERROR;
+    if (stat != HAL_OK) {
+        return stat;
+    }
+    if ((bsr & 0x0004u) == 0U) {
+        *link_up = false;
+        return HAL_OK;
     }
 
+    *link_up = true;
+
     /* YT8512C PHY Specific Status Register (Reg 0x11): bit[15:14]=speed, bit13=duplex */
-    stat = ETH_phy_read(0x11u, &ssr, 20U);
-    if (stat != HAL_OK) {
-        return HAL_ERROR;
+    if (is100Mb || full_duplex) {
+        stat = ETH_phy_read(0x11u, &ssr, 20U);
+        if (stat != HAL_OK) {
+            return stat;
+        }
+        if (is100Mb) {
+            *is100Mb = (((ssr >> 14) & 0x03u) == 0x01u);
+        }
+        if (full_duplex) {
+            *full_duplex = ((ssr & (0x01u << 13)) != 0x00u);
+        }
     }
-    *is100Mb     = (((ssr >> 14) & 0x03u) == 0x01u);
-    *full_duplex = ((ssr & (0x01u << 13)) != 0x00u);
     return HAL_OK;
 }
 
